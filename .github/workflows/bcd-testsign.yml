@@ -1,0 +1,27 @@
+name: bcd-testsign
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install hivex
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-hivex libhivex0
+      - name: Patch BCD
+        run: |
+          cd bcd
+          python3 bcdtool.py /store ./BCD /enum all || true
+          echo "===== setting testsigning ====="
+          python3 bcdtool.py /store ./BCD /set '{7619dcc9-fafe-11d9-b411-000476eba25f}' testsigning on
+          python3 bcdtool.py /store ./BCD /set '{7619dcc9-fafe-11d9-b411-000476eba25f}' custom:16000049 on
+          echo "===== after ====="
+          python3 bcdtool.py /store ./BCD /enum all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BCD-testsign
+          path: bcd/BCD
