@@ -1,0 +1,21 @@
+name: build-haotianufs
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18
+      - name: Build haotianufs
+        run: bash scripts/build_haotianufs.sh
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: haotianufs
+          path: drivers/haotianufs/build/
