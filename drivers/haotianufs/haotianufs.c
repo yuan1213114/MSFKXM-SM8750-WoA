@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause-Patent
+﻿// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Haotian SM8750 (Xiaomi 15 Pro) UFS 4.0 Storport Miniport Driver
 // Preserves UEFI UFSDxe HS-Gear link state and exposes outer GPT "WINDOWS" slice
 // (/dev/block/sda35) as a hardware-bounded 4Kn disk to Windows 11 ARM64.
@@ -110,9 +110,11 @@ static inline ULONG GetLe32(const UCHAR *p) {
     return (ULONG)p[0] | ((ULONG)p[1] << 8) | ((ULONG)p[2] << 16) | ((ULONG)p[3] << 24);
 }
 
+#if 0
 static inline ULONGLONG GetLe64(const UCHAR *p) {
     return (ULONGLONG)GetLe32(p) | ((ULONGLONG)GetLe32(p + 4) << 32);
 }
+#endif
 
 static inline VOID PutBe16(UCHAR *p, USHORT v) {
     p[0] = (UCHAR)(v >> 8);
