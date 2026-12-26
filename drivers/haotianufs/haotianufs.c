@@ -484,6 +484,7 @@ static BOOLEAN AdminScsiCommand(
     return FALSE;
 }
 
+#if 0
 static BOOLEAN MatchPartitionNameWindows(const UCHAR *NameUtf16Le) {
     static const WCHAR target[8] = { 'W', 'I', 'N', 'D', 'O', 'W', 'S', 0 };
     for (ULONG i = 0; i < 8; i++) {
@@ -497,6 +498,7 @@ static BOOLEAN MatchPartitionNameWindows(const UCHAR *NameUtf16Le) {
     }
     return TRUE;
 }
+#endif
 
 static BOOLEAN DiscoverOuterWindowsPartition(PHAOTIAN_UFS_EXT Ext) {
     UCHAR cdb[16];
@@ -525,98 +527,14 @@ static BOOLEAN DiscoverOuterWindowsPartition(PHAOTIAN_UFS_EXT Ext) {
     }
     Ext->Lun0TotalBlocks = lastLba + 1ULL;
 
-    // 3. Read outer GPT Header at LBA 1 (4096B) + Partition Entries at LBAs 2..9 (32 KiB = 256 entries)
-    memset(cdb, 0, sizeof(cdb));
-    memset(Ext->DmaVa->Scratch, 0, sizeof(Ext->DmaVa->Scratch));
-    cdb[0] = 0x28; // READ(10)
-    PutBe32(cdb + 2, 1U); // LBA 1
-    PutBe16(cdb + 7, 9U); // 9 blocks (LBA 1 .. LBA 9)
-    if (!AdminScsiCommand(Ext, 0, cdb, Ext->ScratchPa, 9U * HAOTIAN_UFS_BLOCK_SIZE, FALSE)) {
-        UFS_LOG("Failed reading outer GPT at LBA 1..9\n");
-        return FALSE;
-    }
-
-    const UCHAR *gptHdr = Ext->DmaVa->Scratch;
-    if (GetLe64(gptHdr + 0) != 0x5452415020494645ULL) { // "EFI PART"
-        UFS_LOG("Invalid outer GPT signature\n");
-        return FALSE;
-    }
-
-    ULONGLONG partEntryLba = GetLe64(gptHdr + 72);
-    ULONG numEntries = GetLe32(gptHdr + 80);
-    ULONG entrySize = GetLe32(gptHdr + 84);
-    if (partEntryLba != 2ULL || entrySize < 128U || (entrySize & 7U) != 0) {
-        UFS_LOG("Unsupported outer GPT layout: entryLba=%llu entrySize=%u\n", partEntryLba, entrySize);
-        return FALSE;
-    }
-
-    ULONG maxEntriesInBuf = (8U * HAOTIAN_UFS_BLOCK_SIZE) / entrySize;
-    if (numEntries > maxEntriesInBuf) {
-        numEntries = maxEntriesInBuf;
-    }
-
-    const UCHAR *entries = Ext->DmaVa->Scratch + HAOTIAN_UFS_BLOCK_SIZE;
-    for (ULONG i = 0; i < numEntries; i++) {
-        const UCHAR *e = entries + (i * entrySize);
-        ULONGLONG startLba = GetLe64(e + 32);
-        ULONGLONG endLba = GetLe64(e + 40);
-        if (startLba == 0 || endLba < startLba) {
-            continue;
-        }
-        if (MatchPartitionNameWindows(e + 56)) {
-            ULONGLONG count = (endLba - startLba) + 1ULL;
-            if (startLba >= 6ULL && startLba <= Ext->Lun0TotalBlocks && count <= (Ext->Lun0TotalBlocks - startLba)) {
-                Ext->WinStartLba = startLba;
-                Ext->WinBlockCount = count;
-                UFS_LOG("Bound outer WINDOWS partition (idx=%u): LBA %llu..%llu (%llu blocks)\n",
-                        i + 1U, startLba, endLba, count);
-
-                // Locate inner MSR partition (E3C9E316-0B5C-4DB8-817D-F92DF00215AE) for persistent breadcrumb sector
-                memset(cdb, 0, sizeof(cdb));
-                memset(Ext->DmaVa->Scratch, 0, sizeof(Ext->DmaVa->Scratch));
-                if (startLba + 9ULL < 0xFFFFFFFFULL) {
-                    cdb[0] = 0x28;
-                    PutBe32(cdb + 2, (ULONG)(startLba + 1ULL));
-                    PutBe16(cdb + 7, 9U);
-                    if (AdminScsiCommand(Ext, 0, cdb, Ext->ScratchPa, 9U * HAOTIAN_UFS_BLOCK_SIZE, FALSE)) {
-                        const UCHAR *inHdr = Ext->DmaVa->Scratch;
-                        if (GetLe64(inHdr + 0) == 0x5452415020494645ULL && GetLe64(inHdr + 72) == 2ULL) {
-                            ULONG inNum = GetLe32(inHdr + 80);
-                            ULONG inSz  = GetLe32(inHdr + 84);
-                            static const UCHAR msrGuid[16] = {
-                                0x16, 0xE3, 0xC9, 0xE3, 0x5C, 0x0B, 0xB8, 0x4D,
-                                0x81, 0x7D, 0xF9, 0x2D, 0xF0, 0x02, 0x15, 0xAE
-                            };
-                            if (inSz >= 128U && (inSz & 7U) == 0) {
-                                ULONG inMax = (8U * HAOTIAN_UFS_BLOCK_SIZE) / inSz;
-                                if (inNum > inMax) inNum = inMax;
-                                const UCHAR *inEnt = Ext->DmaVa->Scratch + HAOTIAN_UFS_BLOCK_SIZE;
-                                for (ULONG j = 0; j < inNum; j++) {
-                                    const UCHAR *ie = inEnt + (j * inSz);
-                                    BOOLEAN match = TRUE;
-                                    for (ULONG k = 0; k < 16; k++) {
-                                        if (ie[k] != msrGuid[k]) { match = FALSE; break; }
-                                    }
-                                    if (match) {
-                                        ULONGLONG msrStart = GetLe64(ie + 32);
-                                        ULONGLONG msrEnd   = GetLe64(ie + 40);
-                                        if (msrStart > 0 && msrEnd >= msrStart + 16ULL && msrEnd < count) {
-                                            Ext->DiagMsrPhysLba = startLba + msrEnd;
-                                        }
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                return TRUE;
-            }
-        }
-    }
-
-    UFS_LOG("Outer WINDOWS partition not found in %u GPT entries!\n", numEntries);
-    return FALSE;
+    // WHOLE-DISK MODE (annibale): expose the entire UFS LUN 0 to Windows.
+    // Windows then sees the outer GPT directly (winboot / windows / ...), so the
+    // Windows partition is an OUTER partition that the UEFI firmware can read.
+    Ext->WinStartLba = 0ULL;
+    Ext->WinBlockCount = Ext->Lun0TotalBlocks;
+    UFS_LOG("Whole-disk mode: LBA 0..%llu (%llu blocks)\n",
+            Ext->Lun0TotalBlocks - 1ULL, Ext->Lun0TotalBlocks);
+    return TRUE;
 }
 
 static ULONG HaotianUfsFindAdapter(
